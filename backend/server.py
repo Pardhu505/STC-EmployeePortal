@@ -41,6 +41,7 @@ ALLOWED_ORIGINS = [
     "https://localhost",
     "capacitor://localhost",
     "http://localhost",
+    "https://portal.showtimeconsulting.in",
     "https://stc-employeeportal.onrender.com"
 ]
 

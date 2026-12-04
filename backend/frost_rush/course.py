@@ -10,7 +10,7 @@ import math
 from typing import Any
 
 CFG = {
-    "VERSION": 5,
+    "VERSION": 6,
     "FINISH": 2200,
     "TIME_LIMIT": 140,
     "V0": 14,
@@ -29,53 +29,64 @@ CFG = {
     "RAMP_LEN": 7,
 }
 
-# An Advent campaign: 24 levels, 1 December to Christmas Eve.
-# Each row: [finish metres, time limit s, difficulty base %, victory bonus].
+# Five levels of 45 to 60 minutes, each a chain of ~5-minute checkpoint legs.
+# Each row: [legs, leg metres, leg time limit s, speed %, difficulty at the first leg %, at the last leg %,
+#            moving obstacles (tenths), checkpoint bonus].
 # Mirrors LEVELS in src/course.js exactly (integers only, so both sides agree bit for bit).
 LEVELS = [
-    [2200, 140, 0, 1500],   # 1 Dec: the original course
-    [2710, 165, 2, 2000],
-    [3240, 190, 3, 2500],
-    [3790, 215, 5, 3000],
-    [4340, 240, 6, 3500],
-    [4890, 265, 8, 4000],
-    [5440, 290, 9, 4500],
-    [6000, 315, 11, 5000],
-    [6560, 340, 13, 5500],
-    [7120, 365, 14, 6000],
-    [7680, 390, 16, 6500],
-    [8240, 415, 17, 7000],
-    [8800, 440, 19, 7500],
-    [9360, 465, 20, 8000],
-    [9910, 490, 22, 8500],
-    [10470, 515, 23, 9000],
-    [11030, 540, 25, 9500],
-    [11590, 565, 27, 10000],
-    [12150, 590, 28, 10500],
-    [12710, 615, 30, 11000],
-    [13270, 640, 31, 11500],
-    [13830, 665, 33, 12000],
-    [14390, 690, 34, 12500],
-    [14950, 715, 36, 13000],
+    [9, 8660, 425, 100, 0, 35, 10, 1500],     # 1 Snowy Rooftops   ~45 min
+    [10, 8850, 420, 104, 15, 50, 15, 2000],   # 2 Frozen Market    ~50 min
+    [10, 9850, 445, 108, 30, 65, 20, 2500],   # 3 Ice Factory      ~52 min
+    [11, 10000, 435, 112, 45, 80, 25, 3000],  # 4 Blizzard Heights ~56 min
+    [12, 10210, 425, 116, 60, 95, 30, 3500],  # 5 Christmas Eve    ~60 min
 ]
+LEVEL_NAMES = ["Snowy Rooftops", "Frozen Market", "Ice Factory", "Blizzard Heights", "Christmas Eve"]
 
 
-def level_config(level: int) -> dict[str, Any]:
+def _int(x: Any, default: int = 1) -> int:
     try:
-        n = int(level)
+        return int(x)
     except (TypeError, ValueError):
-        n = 1
-    n = max(1, min(len(LEVELS), n))
-    finish, time_limit, base_pct, victory = LEVELS[n - 1]
-    bike_at = (finish * 4) // 11            # 800 m of 2,200
-    car_at = (finish * 15) // 22            # 1,500 m of 2,200
+        return default
+
+
+def level_config(level: int, leg: int = 1) -> dict[str, Any]:
+    n = max(1, min(len(LEVELS), _int(level)))
+    legs, finish, time_limit, spd_pct, d0, d1, mv, bonus = LEVELS[n - 1]
+    j = max(1, min(legs, _int(leg)))
+    base_pct = d0 + ((d1 - d0) * (j - 1)) // (legs - 1)
+    top_pct = min(95, base_pct + 30)
+    bike_at = (finish * 4) // 11
+    car_at = (finish * 15) // 22
     nz = max(2, min(8, bike_at // 400))
     step = max(310, (bike_at - 490) // (nz - 1))
     zips = [250 + k * step for k in range(nz)]
-    return {"level": n, "finish": finish, "time_limit": time_limit, "base": base_pct / 100,
-            "victory": victory, "zips": zips,
+    return {"level": n, "leg": j, "legs": legs, "finish": finish, "time_limit": time_limit,
+            "spd": spd_pct / 100, "base": base_pct / 100, "top": top_pct / 100, "movers": mv / 10,
+            "victory": bonus + 100 * (j - 1), "zips": zips,
             "vehicles": [{"kind": "bike", "at": bike_at, "mult": 1.22},
                          {"kind": "car", "at": car_at, "mult": 1.38}]}
+
+
+def legs_in(level: int) -> int:
+    return LEVELS[level - 1][0]
+
+
+def leg_index(level: int, leg: int) -> int:
+    """Checkpoints are numbered across the whole campaign: level 1 leg 1 is 1."""
+    return sum(LEVELS[k][0] for k in range(level - 1)) + leg
+
+
+def leg_at(g: int) -> tuple[int, int]:
+    left = g
+    for k, row in enumerate(LEVELS):
+        if left <= row[0]:
+            return k + 1, max(1, left)
+        left -= row[0]
+    return len(LEVELS), LEVELS[-1][0]
+
+
+TOTAL_LEGS = sum(row[0] for row in LEVELS)
 
 
 LANE_BLOCK = ["snowman", "chimney", "tower"]
@@ -94,7 +105,8 @@ def top_speed(course: dict, d: float) -> float:
     for v in course.get("vehicles", []):
         if d >= v["d"]:
             mult = v["mult"]
-    return min(CFG["VCAP"], speed_at(d) * mult)
+    s = course.get("spd") or 1          # later levels run faster
+    return min(CFG["VCAP"] * s, speed_at(d) * mult * s)
 
 
 def min_time(course: dict, d: float) -> float:
@@ -126,8 +138,9 @@ def mulberry32(seed: int):
     return rnd
 
 
-def generate_course(seed: int, level: int = 1) -> dict[str, Any]:
-    L = level_config(level)
+def generate_course(seed: int, level: int = 1, leg: int = 1) -> dict[str, Any]:
+    L = level_config(level, leg)
+    S = L["spd"]
     r = mulberry32(seed)
 
     def ri(n: int) -> int:
@@ -185,9 +198,9 @@ def generate_course(seed: int, level: int = 1) -> dict[str, Any]:
             last_gap = d
             vi += 1
             continue
-        diff = L["base"] + (1 - L["base"]) * d / F
+        diff = L["base"] + (L["top"] - L["base"]) * d / F
         veh = mult > 1
-        v = min(CFG["VCAP"], speed_at(d) * mult)
+        v = min(CFG["VCAP"] * S, speed_at(d) * mult * S)
 
         if d - last_pu > 260 and r() < 0.35:
             add_item(PU_KINDS[ri(3)], ri(3), d, 0)
@@ -207,6 +220,7 @@ def generate_course(seed: int, level: int = 1) -> dict[str, Any]:
             0.8,
             3 * diff if diff > 0.35 else 0,
             1.6 if veh else 0,
+            L["movers"] * (0.5 + diff),
         ]
         total = 0
         for k in range(len(w)):
@@ -301,6 +315,31 @@ def generate_course(seed: int, level: int = 1) -> dict[str, Any]:
             if r() < 0.5 + diff * 0.4:
                 add_obs("ice", (lane + 1 + ri(2)) % 3, d + 2)
             length = 8
+        elif p == 9:
+            mk = ri(3 if L["level"] >= 2 else 2)
+            if mk == 0:
+                lane = ri(3)
+                obstacles.append({"kind": "sled", "lane": lane, "d": d, "dir": ri(2)})
+                add_item("star", lane, d + 12, 0)
+                length = 14
+            elif mk == 1:
+                d += 48
+                lane = ri(3)
+                add_obs("snowball", lane, d)
+                free = (lane + 1 + ri(2)) % 3
+                if L["level"] >= 3 and r() < 0.1 * L["level"]:
+                    add_obs("snowball", free, d)
+                    free = 3 - lane - free
+                for k in range(4):
+                    add_item("gift", free, d - 34 + k * 4, 0)
+                length = 6
+            else:
+                lane = ri(3)
+                to = ri(2) * 2 if lane == 1 else 1
+                obstacles.append({"kind": "cart", "lane": lane, "d": d, "to": to})
+                for k in range(3):
+                    add_item("gift", lane, d - 3 + k * 3, 0)
+                length = 8
         elif p == 7:
             perm = [0, 1, 2]
             for k in (2, 1):
@@ -320,8 +359,8 @@ def generate_course(seed: int, level: int = 1) -> dict[str, Any]:
         sp = math.floor(v * (1.3 - 0.45 * diff)) + ri(8)
         d += length + sp
 
-    return {"seed": seed & _M, "version": CFG["VERSION"], "level": L["level"], "finish": F,
-            "time_limit": L["time_limit"], "victory": L["victory"], "items": items,
+    return {"seed": seed & _M, "version": CFG["VERSION"], "level": L["level"], "leg": L["leg"],
+            "legs": L["legs"], "spd": S, "finish": F, "time_limit": L["time_limit"], "victory": L["victory"], "items": items,
             "obstacles": obstacles, "gaps": gaps, "zips": zips, "vehicles": vehicles}
 
 

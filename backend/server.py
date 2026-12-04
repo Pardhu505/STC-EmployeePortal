@@ -13,7 +13,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Import all database objects and dependencies from the central database module
-from database import get_grid_fs, main_client, attendance_client, chat_db, stc_db
+from database import (get_grid_fs, main_client, attendance_client,
+                      attendance_db, chat_db, stc_db)
+from models import get_current_user
 from announcements import check_scheduled_announcements
 
 # Import new routers
@@ -30,6 +32,8 @@ from youtube import router as youtube_api_router
 from facebook import router as facebook_router
 from biometric import router as biometric_router, ensure_indexes as ensure_biometric_indexes
 from game import router as game_router, ensure_game_indexes
+from frost_rush import (create_frost_rush_router,
+                        ensure_indexes as ensure_frost_rush_indexes)
 
 # --- Allowed Origins for CORS ---
 ALLOWED_ORIGINS = [
@@ -142,6 +146,16 @@ api_router.include_router(youtube_api_router, prefix="/youtube", tags=["YouTube"
 api_router.include_router(facebook_router, prefix="/facebook", tags=["Facebook"])
 api_router.include_router(biometric_router, tags=["Biometric / eSSL"])
 api_router.include_router(game_router, tags=["Game"])
+
+# Christmas Frost Rush: reuses the portal's own login (get_current_user),
+# so a player's portal account IS their game account on the leaderboard.
+def get_frost_rush_db():
+    return attendance_db
+
+api_router.include_router(
+    create_frost_rush_router(get_current_user, get_frost_rush_db,
+                             prefix="/games/frost-rush"),
+    tags=["Game: Frost Rush"])
 # The WebSocket endpoint is now part of the chat_router
 
 app.include_router(api_router)
@@ -208,6 +222,7 @@ async def startup_event():
         await setup_ap_mapping_indexes()
         await ensure_biometric_indexes()
         await ensure_game_indexes()
+        await ensure_frost_rush_indexes(attendance_db)
 
         asyncio.create_task(check_scheduled_announcements())
         await populate_chat_employees() # Run the script on startup

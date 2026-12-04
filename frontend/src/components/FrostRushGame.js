@@ -37,11 +37,57 @@ function portalToken(user) {
   }
 }
 
+// Cancel a teardown that hasn't happened yet; true if one was pending.
+function cancelPending(rafRef, teardownRef) {
+  let pending = false;
+  if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; pending = true; }
+  if (teardownRef.current) { clearTimeout(teardownRef.current); teardownRef.current = null; pending = true; }
+  return pending;
+}
+
+// The game exposes window.frostRush.{suspend,resume}; same origin, so we can call it directly.
+function gameCtl(frameRef, fn) {
+  try {
+    const w = frameRef.current && frameRef.current.contentWindow;
+    if (w && w.frostRush && typeof w.frostRush[fn] === 'function') w.frostRush[fn]();
+  } catch (e) { /* game not ready yet */ }
+}
+
 export default function FrostRushGame() {
   const { user } = useAuth();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false);        // iframe mounted
+  const [shown, setShown] = useState(false);      // popup visible
   const [dismissed, setDismissed] = useState(false);
   const frameRef = useRef(null);
+  const teardownRef = useRef(null);
+  const rafRef = useRef(null);
+
+
+  // Open: cancel any pending teardown so a quick re-open reuses the game.
+  const openGame = useCallback(() => {
+    if (cancelPending(rafRef, teardownRef)) gameCtl(frameRef, 'resume');    // re-opened before teardown: wake the same game up
+    setOpen(true);
+    setShown(true);
+  }, []);
+
+  // Close in three steps. The game is a same-origin WebGL iframe, so it shares
+  // the portal's main thread: unmounting it inside the click blocked the next
+  // paint (the INP warning). Freeze the game, hide the popup, let the browser
+  // paint, then tear the game down in a later task.
+  const closeGame = useCallback(() => {
+    gameCtl(frameRef, 'suspend');        // pause the run, stop its render loop and music right away
+    setShown(false);
+    cancelPending(rafRef, teardownRef);
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      teardownRef.current = setTimeout(() => {
+        teardownRef.current = null;
+        setOpen(false);
+      }, 60);
+    });
+  }, []);
+
+  useEffect(() => () => { cancelPending(rafRef, teardownRef); }, []);
 
   const now = new Date();
   const inSeason = now >= SHOW_FROM && now <= SHOW_UNTIL;
@@ -53,7 +99,8 @@ export default function FrostRushGame() {
     const token = user ? portalToken(user) : null;
     // same-origin iframe: the token stays on the portal's own origin
     win.postMessage(
-      { type: 'FROST_RUSH_AUTH', token, apiBase: API_BASE_URL },
+      { type: 'FROST_RUSH_AUTH', token, apiBase: API_BASE_URL,
+        name: user ? (user.name || user.email || null) : null },
       window.location.origin
     );
   }, [user]);
@@ -71,8 +118,8 @@ export default function FrostRushGame() {
 
   /* ---------- Esc to close, and don't let the page scroll behind ---------- */
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    if (!shown) return;
+    const onKey = (e) => { if (e.key === 'Escape') closeGame(); };
     window.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -80,7 +127,7 @@ export default function FrostRushGame() {
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = prev;
     };
-  }, [open]);
+  }, [shown, closeGame]);
 
   if (!inSeason) return null;
 
@@ -95,10 +142,10 @@ export default function FrostRushGame() {
 
       {/* ---------- hanging banner, top centre ---------- */}
       {!dismissed && (
-        <div className="fr-hang" aria-hidden={open ? 'true' : 'false'}>
+        <div className="fr-hang" aria-hidden={shown ? 'true' : 'false'}>
           <span className="fr-cord fr-cord-l" />
           <span className="fr-cord fr-cord-r" />
-          <button className="fr-banner" onClick={() => setOpen(true)}
+          <button className="fr-banner" onClick={openGame}
                   title="Play Christmas Frost Rush">
             <span className="fr-shimmer" />
             <span className="fr-snowcap" />
@@ -117,7 +164,8 @@ export default function FrostRushGame() {
 
       {/* ---------- transparent popup with the game ---------- */}
       {open && (
-        <div className="fr-overlay" role="dialog" aria-label="Christmas Frost Rush">
+        <div className={shown ? 'fr-overlay' : 'fr-overlay fr-gone'}
+             role="dialog" aria-label="Christmas Frost Rush" aria-hidden={!shown}>
           <div className="fr-flakes" aria-hidden="true">
             {Array.from({ length: 18 }).map((_, i) => (
               <i key={i} style={{
@@ -139,7 +187,7 @@ export default function FrostRushGame() {
               </span>
               <span className="fr-bar-btns">
                 <button className="fr-mini" onClick={goFullscreen} title="Fullscreen">⛶</button>
-                <button className="fr-mini fr-close" onClick={() => setOpen(false)}
+                <button className="fr-mini fr-close" onClick={closeGame}
                         title="Close (Esc)">✕</button>
               </span>
             </div>
@@ -215,6 +263,7 @@ const CSS = `
   backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);
   font-family:'Inter','Segoe UI',Tahoma,sans-serif;animation:frFade .35s ease-out both;}
 @keyframes frFade{from{opacity:0}to{opacity:1}}
+.fr-overlay.fr-gone{display:none;}
 .fr-flakes{position:absolute;inset:0;overflow:hidden;pointer-events:none;}
 .fr-flakes i{position:absolute;top:-6%;color:#fff;opacity:.75;font-style:normal;
   animation-name:frFall;animation-timing-function:linear;animation-iteration-count:infinite;}

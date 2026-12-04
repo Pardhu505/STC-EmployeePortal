@@ -1,0 +1,8 @@
+{
+  "appId": "com.showtimeconsulting.portal",
+  "appName": "STC Portal",
+  "webDir": "build",
+  "server": {
+    "androidScheme": "https"
+  }
+}

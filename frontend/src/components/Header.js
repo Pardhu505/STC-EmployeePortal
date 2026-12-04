@@ -92,13 +92,26 @@ const Header = ({ onSectionChange, newAnnouncements, onReadAnnouncement }) => {
         <div className="flex items-center justify-between h-16">
           {/* Logo */}
           <div className="flex items-center space-x-3">
-            <img 
-              src="https://showtimeconsulting.in/images/settings/2fd13f50.png" 
-              alt="Showtime Consulting" 
+            <img
+              src="/logo.png"
+              alt="Showtime Consulting"
               className="h-10 w-auto object-contain"
+              onError={(e) => {
+                // 1st failure: fall back to the website copy.
+                // 2nd failure: hide the image so the wordmark shows instead of
+                // a broken-image icon (the logo previously vanished when the
+                // external URL stopped serving it).
+                const img = e.currentTarget;
+                if (!img.dataset.fallback) {
+                  img.dataset.fallback = '1';
+                  img.src = 'https://showtimeconsulting.in/images/settings/2fd13f50.png';
+                } else {
+                  img.style.display = 'none';
+                }
+              }}
             />
-            <div className="hidden md:block">
-              <h1 className="text-xl font-bold bg-gradient-to-r from-[#225F8B] to-[#225F8B]/80 bg-clip-text text-transparent">
+            <div className="block">
+              <h1 className="text-lg sm:text-xl font-bold bg-gradient-to-r from-[#225F8B] to-[#225F8B]/80 bg-clip-text text-transparent whitespace-nowrap">
                 Showtime Consulting
               </h1>
               <p className="text-xs text-gray-500">Employee Portal</p>

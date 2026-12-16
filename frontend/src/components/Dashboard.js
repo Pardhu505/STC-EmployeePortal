@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion, animate, useMotionValue } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocation } from 'react-router-dom';
@@ -320,15 +320,17 @@ const Dashboard = () => {
     return () => clearInterval(intervalId); // Cleanup on component unmount
   }, [fetchAnnouncements]); // Empty dependency array ensures this runs only once
 
-  // Handle navigation from notifications
+  // Handle navigation from notifications.
+  // Only react when a NEW target arrives (each click on a notification creates one). It used to
+  // also re-run on every tab change, so after clicking an announcement notification the
+  // Announcements tab kept snapping back and the other tabs could not be opened.
+  const handledNavRef = useRef(null);
   useEffect(() => {
-    if (navigationTarget && navigationTarget.section) {
-      // Check if the target section is different from the active one to avoid unnecessary re-renders
-      if (activeSection !== navigationTarget.section) {
-        setActiveSection(navigationTarget.section);
-      }
+    if (navigationTarget && navigationTarget.section && handledNavRef.current !== navigationTarget) {
+      handledNavRef.current = navigationTarget;
+      setActiveSection(navigationTarget.section);
     }
-  }, [navigationTarget, activeSection]);
+  }, [navigationTarget]);
 
   // Load and manage user-specific read announcement IDs
   useEffect(() => {

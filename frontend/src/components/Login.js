@@ -23,6 +23,7 @@ const Login = () => {
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -36,6 +37,8 @@ const Login = () => {
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    if (signingIn) return;               // pressing Enter twice used to send two logins
+    setSigningIn(true);
     try {
       await login(email, password);
       toast({ title: 'Login successful!' });
@@ -43,12 +46,21 @@ const Login = () => {
     } catch (error) {
       const errorMessage = error.message || 'An unexpected error occurred.';
       toast({ title: errorMessage, variant: 'destructive' });
+      setSigningIn(false);
     }
   };
 
+  // Only the photos around the one on screen are loaded (the previous one fades out, the next one
+  // is ready to fade in). Rendering all 13 made the browser download ~3.5 MB while signing in.
+  const visible = new Set([
+    (currentImageIndex + images.length - 1) % images.length,
+    currentImageIndex,
+    (currentImageIndex + 1) % images.length,
+  ]);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden">
-      {images.map((src, index) => (
+      {images.map((src, index) => visible.has(index) && (
         <img
           key={src}
           src={src}
@@ -102,9 +114,11 @@ const Login = () => {
             <div>
               <button
                 type="submit"
-                className="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                disabled={signingIn}
+                className="group relative w-full flex justify-center items-center gap-2 py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-80 disabled:cursor-wait"
               >
-                Sign in
+                {signingIn && <span className="h-4 w-4 rounded-full border-2 border-white/40 border-t-white animate-spin" aria-hidden="true" />}
+                {signingIn ? 'Signing in…' : 'Sign in'}
               </button>
             </div>
             <div className="text-sm text-center">

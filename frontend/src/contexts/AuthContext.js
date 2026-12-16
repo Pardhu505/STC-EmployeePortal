@@ -571,18 +571,12 @@ if (isChannelMessage && currentChannelRef.current?.name === message.channel_id) 
       setUser(userData);
       localStorage.setItem("showtimeUser", JSON.stringify(userData));
 
-      // Request notification permission on successful login
-      if ('Notification' in window) {
-        if (Notification.permission === 'default') {
-          const permission = await Notification.requestPermission();
-          setNotificationPermission(permission);
-          console.log('Notification permission requested on login:', permission);
-          if (permission !== 'granted') {
-            console.warn('Notification permission not granted:', permission);
-          }
-        } else {
-          console.log('Notification permission already set:', Notification.permission);
-        }
+      // Ask for notification permission, but don't wait for the answer: the login used to sit
+      // here until the user answered the browser's prompt (which Chrome often hides in the address bar).
+      if ('Notification' in window && Notification.permission === 'default') {
+        Promise.resolve(Notification.requestPermission())
+          .then((permission) => setNotificationPermission(permission))
+          .catch(() => { /* not allowed here; ignore */ });
       }
 
       return userData;

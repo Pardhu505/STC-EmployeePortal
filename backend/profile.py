@@ -1,5 +1,7 @@
+import asyncio
 import logging
 import re
+import time
 import os
 import base64
 import secrets
@@ -14,6 +16,7 @@ from pydantic import BaseModel
 
 from fastapi import APIRouter, HTTPException, Depends, Body, Header, Request, File, UploadFile
 from passlib.context import CryptContext
+from starlette.concurrency import run_in_threadpool
 
 from database import stc_db, chat_db, grid_fs, get_grid_fs, sanitize_team
 from models import (
@@ -25,28 +28,62 @@ from chat import manager
 
 router = APIRouter()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# ---------------------------------------------------------------- login
+# Login used to look the user up collection by collection (two queries each, one after the other).
+# With ~20 team collections and Atlas ~200 ms away, that alone took several seconds. Now every
+# collection is asked at once, the collection list is cached, the password check runs off the
+# event loop, and the "online" broadcast no longer holds up the response.
+_LOGIN_COLLECTIONS = {"names": None, "at": 0.0}
+_BACKGROUND_TASKS = set()
+
+
+async def _login_collection_names(refresh: bool = False):
+    now = time.monotonic()
+    if refresh or _LOGIN_COLLECTIONS["names"] is None or now - _LOGIN_COLLECTIONS["at"] > 300:
+        _LOGIN_COLLECTIONS["names"] = await stc_db.list_collection_names()
+        _LOGIN_COLLECTIONS["at"] = now
+    return _LOGIN_COLLECTIONS["names"]
+
+
+async def _find_login_user(identifier: str, names):
+    async def probe(name):
+        coll = stc_db[name]
+        # same rule as before inside a collection: a match on id wins over a match on email
+        return (await coll.find_one({"id": identifier})) or (await coll.find_one({"email": identifier}))
+    results = await asyncio.gather(*(probe(n) for n in names), return_exceptions=True)
+    for name, res in zip(names, results):          # same precedence as before: collection order
+        if isinstance(res, Exception):
+            logging.warning(f"login lookup failed in collection {name}: {res}")
+        elif res:
+            return res
+    return None
+
+
+def _in_background(coro):
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
 @router.post("/login")
 async def login(request: LoginRequest):
-    # Search across all team collections by id or email
-    collection_names = await stc_db.list_collection_names()
-    team_collections = [stc_db[name] for name in collection_names]
-    user = None
-    for collection in team_collections:
-        # Try by id first
-        user = await collection.find_one({"id": request.identifier})
-        if user:
-            break
-        # Then by email
-        user = await collection.find_one({"email": request.identifier})
-        if user:
-            break
+    t0 = time.monotonic()
+    names = await _login_collection_names()
+    user = await _find_login_user(request.identifier, names)
+    if not user:
+        # a team collection created in the last few minutes is not in the cached list yet
+        fresh = await _login_collection_names(refresh=True)
+        added = [n for n in fresh if n not in names]
+        if added:
+            user = await _find_login_user(request.identifier, added)
 
     if not user:
         raise HTTPException(status_code=400, detail="Invalid credentials")
     password_hash = user.get("password_hash")
     if not password_hash:
         raise HTTPException(status_code=400, detail="Invalid credentials")
-    if not pwd_context.verify(request.password, password_hash):
+    # bcrypt is deliberately slow: run it in a worker thread so other requests keep flowing
+    if not await run_in_threadpool(pwd_context.verify, request.password, password_hash):
         raise HTTPException(status_code=400, detail="Invalid credentials")
 
     # --- ADDED: Check if the user account is active ---
@@ -54,16 +91,17 @@ async def login(request: LoginRequest):
     if user.get("active") is False:
         raise HTTPException(status_code=403, detail="Account is deactivated. Please contact an administrator.")
 
-    # Set user status to online and broadcast it immediately upon successful login
+    # Set user status to online and tell everyone, without making this user wait for it
     user_id = user.get("email") or user.get("id")
-    await manager.broadcast_status(user_id, "online")
+    _in_background(manager.broadcast_status(user_id, "online"))
 
-    user_data = {k: v for k, v in user.items() if k != "password_hash"}    
+    user_data = {k: v for k, v in user.items() if k != "password_hash"}
     user_data = serialize_document(user_data)
-    
+
     # Ensure profilePicture is included, even if it's null
     if 'profilePicture' not in user_data:
         user_data['profilePicture'] = None
+    logging.info(f"login ok for {user_id} in {time.monotonic() - t0:.2f}s")
     return user_data
 
 

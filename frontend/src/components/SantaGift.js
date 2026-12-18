@@ -11,7 +11,7 @@ import { useAuth } from '../contexts/AuthContext';
 
 const SEASON_START = new Date('2026-12-18T00:00:00+05:30');
 const SEASON_END = new Date('2027-01-06T00:00:00+05:30');
-const SANTA_URL = `${process.env.PUBLIC_URL || ''}/santa/santa-gift.js?v=1`;
+const SANTA_URL = `${process.env.PUBLIC_URL || ''}/santa/santa-gift.js?v=2`;
 
 const SantaGift = () => {
   const { user } = useAuth();

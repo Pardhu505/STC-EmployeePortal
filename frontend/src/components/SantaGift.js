@@ -11,7 +11,7 @@ import { useAuth } from '../contexts/AuthContext';
 
 const SEASON_START = new Date('2026-12-18T00:00:00+05:30');
 const SEASON_END = new Date('2027-01-06T00:00:00+05:30');
-const SANTA_URL = `${process.env.PUBLIC_URL || ''}/santa/santa-gift.js?v=3`;
+const SANTA_URL = `${process.env.PUBLIC_URL || ''}/santa/santa-gift.js?v=4`;
 
 const SantaGift = () => {
   const { user } = useAuth();
@@ -20,6 +20,7 @@ const SantaGift = () => {
   const department = (user && user.department) || '';
   const team = (user && user.team) || '';
   const designation = (user && (user.designation || user.role)) || '';
+  const gender = (user && user.gender) || '';
 
   useEffect(() => {
     const now = new Date();
@@ -29,7 +30,7 @@ const SantaGift = () => {
     const timer = setTimeout(() => {
       import(/* webpackIgnore: true */ SANTA_URL)
         .then((m) => {
-          if (!cancelled) santa = m.mount({ user: { name, email, department, team, designation } });
+          if (!cancelled) santa = m.mount({ user: { name, email, department, team, designation, gender } });
         })
         .catch((e) => console.warn('Santa could not load:', e));
     }, 2500);
@@ -38,7 +39,7 @@ const SantaGift = () => {
       clearTimeout(timer);
       if (santa) santa.destroy();
     };
-  }, [name, email, department, team, designation]);
+  }, [name, email, department, team, designation, gender]);
 
   return null;
 };

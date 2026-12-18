@@ -28,6 +28,7 @@ import BiometricPanel from './BiometricPanel';
 import { hasFullBiometricAccess } from '../config/biometricAccess';
 import FestivalQuests from './FestivalQuests';
 import FrostRushGame from './FrostRushGame';
+import SantaGift from './SantaGift';
 import BiometricMyTeam from './BiometricMyTeam';
 
 import { fetchEmployeesWorkDetails } from '../api'; // Import the centralized fetch function
@@ -404,6 +405,7 @@ const Dashboard = () => {
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 relative overflow-hidden">
       <FestivalQuests />
       <FrostRushGame />
+      <SantaGift />
       {/* ... (rest of the component is unchanged) ... */}
       <div className="absolute inset-0 opacity-10">
         <img 

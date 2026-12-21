@@ -8,6 +8,11 @@ The Google Sheet -> portal user sync, shared by the one-shot script
   * UPDATES existing users, writing only the fields that changed
   * NEVER touches passwords, profile pictures, ids or timestamps
   * a blank cell means "leave as is", never "delete"
+  * team, designation and department are written EXACTLY as typed in the sheet
+    (no correcting, no rejecting). The alias table below is only used to decide
+    which storage collection a brand-new person goes into, so they still show
+    up in the portal's employee lists, which read the standard team collections
+  * if an email is on several rows, the LAST row wins (as the old sync did)
   * an existing empCode is never changed from the sheet (biometric attendance
     is keyed on it); a different code in the sheet is only reported
 
@@ -123,6 +128,13 @@ TEAM_ALIASES = {
     "graphic designer": ("Digital Production", "Graphic Designer"),
     "marketing intern": ("Digital Marketing/Networking", "Marketing Intern"),
     "hr-intern": ("HR", "HR Intern"),
+    "intern/dmc": ("Digital Communication", None),
+    "video editor/dmc": ("Digital Production", None),
+    "field consultant": ("Field Team AP-1", None),
+    "dpoc": ("Field Team AP-1", None),
+    "central team": ("Soul Central", None),
+    "central": ("Soul Central", None),
+    "campaign team": ("Campaign", None),
     "hr intern": ("HR", "HR Intern"),
     # field roles / hierarchy levels
     "acm": ("Field Team AP-1", "ACM"),
@@ -179,25 +191,41 @@ def canon_state(raw):
     return STATE_CANON.get(n) or clean(raw).title()
 
 
+FALLBACK_TEAM = "Operations"
+
+
 def resolve_team(raw_team, department=""):
-    """Return (team, designation_override, note). note: exact | alias | department | blank | UNMAPPED"""
+    """Which standard portal team (= storage collection) a NEW person goes into.
+    Returns (team, note). note: exact | alias | department | fallback.
+    This never changes what is written in the person's 'team' field."""
     n = norm(raw_team)
     k = _team_key(raw_team)
     if n:
         if k in _TEAM_BY_KEY:
-            return _TEAM_BY_KEY[k], None, "exact"
+            return _TEAM_BY_KEY[k], "exact"
         if n in TEAM_ALIASES:
-            team, desig = TEAM_ALIASES[n]
-            return team, desig, "alias"
+            return TEAM_ALIASES[n][0], "alias"
         if k in _ALIAS_BY_KEY:
-            team, desig = _ALIAS_BY_KEY[k]
-            return team, desig, "alias"
+            return _ALIAS_BY_KEY[k][0], "alias"
+        # 'Something/DMC', 'Intern (PMU)'... : try each part
+        for part in re.split(r"[/()|,]", n):
+            pk = _team_key(part)
+            if pk in _TEAM_BY_KEY:
+                return _TEAM_BY_KEY[pk], "alias"
+            if pk in _ALIAS_BY_KEY:
+                return _ALIAS_BY_KEY[pk][0], "alias"
+            dk = norm(DEPARTMENT_ALIASES.get(pk, pk))
+            for dept, teams in DEPARTMENT_TEAMS.items():
+                if norm(dept) == dk:
+                    return teams[0], "alias"
     d = norm(department)
     d = norm(DEPARTMENT_ALIASES.get(d, d))
     for dept, teams in DEPARTMENT_TEAMS.items():
-        if norm(dept) == d and len(teams) == 1:
-            return teams[0], None, "department"
-    return (clean(raw_team), None, "UNMAPPED") if n else ("", None, "blank")
+        if norm(dept) == d:
+            return teams[0], "department"
+    if _team_key(department) in _TEAM_BY_KEY:
+        return _TEAM_BY_KEY[_team_key(department)], "department"
+    return FALLBACK_TEAM, "fallback"
 
 
 # ---------------------------------------------------------------- reading the sheet
@@ -292,14 +320,12 @@ async def _load_index():
 
 
 def _desired_fields(row):
-    raw_team = pick(row, "team")
-    department = pick(row, "department")
-    team, desig_override, note = resolve_team(raw_team, department)
+    """What the sheet says, as typed (whitespace tidied). Blank cells are left out."""
     out = {
         "name": pick(row, "name", "employee name", "full name"),
-        "team": team,
-        "designation": pick(row, "designation") or desig_override or "",
-        "department": department,
+        "team": pick(row, "team"),
+        "designation": pick(row, "designation"),
+        "department": pick(row, "department"),
         "reviewer": pick(row, "reviewer"),
         "phone": pick(row, "phone", "mobile", "phone number", "mobile number"),
         "emergency_contact": pick(row, "emergency_contact", "emergency contact"),
@@ -310,9 +336,7 @@ def _desired_fields(row):
     shift = pick(row, "shift")
     if shift in ("1", "2"):
         out["shift"] = shift
-    if note == "UNMAPPED":
-        out.pop("team")          # never write an invalid team over a good one
-    return {k: v for k, v in out.items() if v not in ("", None)}, note, raw_team
+    return {k: v for k, v in out.items() if v not in ("", None)}
 
 
 async def run_sync(sheet_url=None, dry_run=False, default_password="Showtime@123",
@@ -332,7 +356,18 @@ async def run_sync(sheet_url=None, dry_run=False, default_password="Showtime@123
         return report
 
     by_email, by_code = await _load_index()
-    seen_emails = {}
+
+    # an email on several rows: the last row wins
+    last_row, all_rows = {}, {}
+    for i, row in enumerate(rows, start=2):
+        em = pick(row, "email").lower()
+        if em:
+            last_row[em] = id(row)
+            all_rows.setdefault(em, []).append(row.get("__row", i))
+    for em, where in all_rows.items():
+        if len(where) > 1:
+            report["duplicates"].append(
+                f"{em} is on rows {', '.join(map(str, where))} - using row {where[-1]} (delete the others)")
 
     for i, row in enumerate(rows, start=2):
         i = row.get("__row", i)
@@ -340,13 +375,13 @@ async def run_sync(sheet_url=None, dry_run=False, default_password="Showtime@123
         if not email or "@" not in email:
             report["skipped_no_email"] += 1
             continue
-        if email in seen_emails:
-            report["duplicates"].append(f"{email} is on rows {seen_emails[email]} and {i} - row {i} ignored")
+        if last_row.get(email) != id(row):
             continue
-        seen_emails[email] = i
 
-        desired, note, raw_team = _desired_fields(row)
-        if note == "UNMAPPED":
+        desired = _desired_fields(row)
+        raw_team = desired.get("team", "")
+        home, note = resolve_team(raw_team, desired.get("department", ""))
+        if raw_team and note != "exact":
             report["unmapped_teams"][raw_team] = report["unmapped_teams"].get(raw_team, 0) + 1
 
         hit = by_email.get(email) or by_code.get(desired.get("empCode", ""))
@@ -386,21 +421,17 @@ async def run_sync(sheet_url=None, dry_run=False, default_password="Showtime@123
         # ---------- new user: create through the portal's signup ----------
         if not create_new:
             continue
-        if note == "UNMAPPED" or not desired.get("team"):
-            report["failed"].append(
-                f"row {i} {email}: team {raw_team!r} is not a portal team - fix the cell (e.g. one of: "
-                f"Research, Media, Data, Digital Communication, Field Team AP-1, PMU, Operations)")
-            continue
+        shown_team = raw_team or home
         if dry_run:
-            report["created"].append({"row": i, "email": email, "team": desired["team"]})
+            report["created"].append({"row": i, "email": email, "team": shown_team})
             continue
         try:
             req = SignupRequest(
                 name=desired.get("name") or email.split("@")[0],
                 email=email,
                 password=pick(row, "password") or default_password,
-                team=desired["team"],
-                empCode=desired.get("empCode"),
+                team=home,                       # a standard team, so signup accepts it
+                empCode=desired.get("empCode") or "",
                 designation=desired.get("designation") or None,
                 department=desired.get("department") or None,
                 phone=desired.get("phone") or None,
@@ -408,8 +439,10 @@ async def run_sync(sheet_url=None, dry_run=False, default_password="Showtime@123
                 date_of_birth=desired.get("date_of_birth") or None,
             )
             await profile_mod.signup(req)
-            report["created"].append({"row": i, "email": email, "team": desired["team"]})
-            extra = {k: v for k, v in desired.items() if k in ("state", "reviewer", "shift")}
+            report["created"].append({"row": i, "email": email, "team": shown_team})
+            # then write the sheet's own wording over what signup filled in
+            extra = {k: v for k, v in desired.items()
+                     if k in ("team", "designation", "department", "state", "reviewer", "shift")}
             if extra:
                 for cname in await _collection_names():
                     res = await stc_db[cname].update_one(
@@ -460,7 +493,7 @@ def format_report(rep, dry_run=False):
         for r in rep["review"][:15]:
             L.append(f"      {r}")
     if rep["unmapped_teams"]:
-        L.append("  team values the portal doesn't know (fix these cells in the sheet):")
+        L.append("  team names outside the standard list (synced exactly as written):")
         for k, v in sorted(rep["unmapped_teams"].items(), key=lambda x: -x[1]):
             L.append(f"      {v:3d}  {k!r}")
     return "\n".join(L)

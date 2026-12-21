@@ -160,5 +160,20 @@ async def main():
     log.info("autosync stopped")
 
 
+def _run(coro):
+    # The portal's database client is tied to the event loop that existed when database.py was
+    # imported. asyncio.run() makes a fresh loop, which Motor then refuses ("attached to a
+    # different loop"), so run on that same loop instead.
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+    return loop.run_until_complete(coro)
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    _run(main())

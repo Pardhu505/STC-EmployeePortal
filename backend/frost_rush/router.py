@@ -43,8 +43,15 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+# The December 2026 competition closed on Christmas evening (20:45 IST = 15:15 UTC).
+# FROST_RUSH_END in .env still overrides this if it is set.
+COMPETITION_END_DEFAULT = "2026-12-25T15:15:00"
+
+
 def _parse_env_date(name: str) -> Optional[datetime]:
     v = os.getenv(name)
+    if not v and name == "FROST_RUSH_END":
+        v = COMPETITION_END_DEFAULT
     if not v:
         return None
     return datetime.fromisoformat(v).replace(tzinfo=None)

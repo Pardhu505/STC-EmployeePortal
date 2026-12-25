@@ -6,7 +6,9 @@
 // ADDING A FUTURE FESTIVAL: append an object to QUESTS below. Winner photos go
 // in public/festive/ and are referenced by `art`. Nothing else needs changing.
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+import { API_BASE_URL } from '../config/api';
 
 const QUESTS = [
   {
@@ -24,8 +26,29 @@ const QUESTS = [
       { rank: 3, name: 'Avanish Kumar',      modaks: 1143, score: 37788,  art: '/festive/winner3.png' },
     ],
   },
+  {
+    id: 'christmas-2026',
+    festival: 'Christmas',
+    year: '2026',
+    game: 'Frost Rush',
+    tagline: 'Run · Dodge · Collect Gifts',
+    icon: '🎄',
+    statIcon: '🎁',
+    blurb: 'Our runners raced across snowy rooftops collecting Christmas gifts all December. These three went the farthest.',
+    // winners are read from the (now frozen) game leaderboard
+    artByRank: { 1: '/festive/xmas/gold.webp', 2: '/festive/xmas/silver.webp', 3: '/festive/xmas/bronze.webp' },
+    live: '/api/games/frost-rush/leaderboard?limit=3',
+    winners: [],
+  },
   // Next festival quest goes here 👇
 ];
+
+function portalToken(user) {
+  try {
+    const json = JSON.stringify(user);
+    try { return btoa(unescape(encodeURIComponent(json))); } catch (e) { return btoa(json); }
+  } catch (e) { return null; }
+}
 
 const MEDALS = {
   1: { emoji: '🥇', label: 'Gold',   ring: '#ffd24a', deep: '#c9971a', h: 96 },
@@ -35,9 +58,31 @@ const MEDALS = {
 
 export default function FestivalQuests() {
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
-  const quest = QUESTS[active] || QUESTS[0];
+  const [active, setActive] = useState(QUESTS.length - 1);   // newest quest first
+  const [live, setLive] = useState({});                      // quest id -> {winners, players}
+  const { user } = useAuth();
+  const who = user ? (user.email || user.id || user.name || 'me') : null;
+  const userRef = React.useRef(user);
+  userRef.current = user;
+  const base = QUESTS[active] || QUESTS[0];
+  const quest = live[base.id] ? { ...base, ...live[base.id] } : base;
   const order = [2, 1, 3];
+
+  useEffect(() => {
+    if (!open || !base.live || live[base.id] || !who) return;
+    const token = portalToken(userRef.current);
+    fetch(`${API_BASE_URL}${base.live}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d) return;
+        const winners = (d.entries || []).slice(0, 3).map((e) => ({
+          rank: e.rank, name: e.name, modaks: e.gifts, score: e.best_score,
+          art: base.artByRank ? base.artByRank[e.rank] : undefined,
+        }));
+        setLive((m) => ({ ...m, [base.id]: { winners, players: d.total_players || 0 } }));
+      })
+      .catch(() => {});
+  }, [open, base, live, who]);
 
   return (
     <>
@@ -50,7 +95,7 @@ export default function FestivalQuests() {
           <span className="fq-face fq-f1">🏆</span>
           <span className="fq-face fq-f2">🎮</span>
           <span className="fq-face fq-f3">🪔</span>
-          <span className="fq-face fq-f4">🎉</span>
+          <span className="fq-face fq-f4">🎄</span>
         </span>
         <span className="fq-launch-txt">
           <b>Festival Game Quests</b>
@@ -84,7 +129,7 @@ export default function FestivalQuests() {
               <div className="fq-ev-title">
                 {quest.icon} {quest.festival} {quest.year} — <b>{quest.game}</b>
               </div>
-              <div className="fq-ev-tag">{quest.tagline} · {quest.players} players</div>
+              <div className="fq-ev-tag">{quest.tagline}{quest.players ? ` · ${quest.players} players` : ''}</div>
               <p className="fq-ev-blurb">{quest.blurb}</p>
             </div>
 
@@ -104,7 +149,7 @@ export default function FestivalQuests() {
                       <span className="fq-mlabel">{m.label}</span>
                     </div>
                     <div className="fq-name">{w.name}</div>
-                    <div className="fq-score">🍬 {w.modaks} · ⭐ {w.score}</div>
+                    <div className="fq-score">{quest.statIcon || '🍬'} {w.modaks} · ⭐ {w.score}</div>
                   </div>
                 );
               })}
